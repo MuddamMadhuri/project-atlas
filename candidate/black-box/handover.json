@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "1.0.0",
+  "updatedAt": "2026-12-11T06:02:00Z",
+  "robot": "ATLAS-6R",
+  "summary": "Verified shift handover Black Box for ATLAS-6R Cell 04. Audits all 7 records in assessment/level-02/shift-records/ against packages/ and scenarios/public/, separating verified ground truth from outdated, contradicted, or misdiagnosed claims.",
+  "verified_facts": [
+    {
+      "id": "FACT-01",
+      "category": "kinematics_dimensions",
+      "claim": "ATLAS-6R wrist-to-TCP tool offset dTool is 0.14 m; shoulder height d1 is 0.32 m, upper arm L2 is 0.42 m, forearm L3 is 0.38 m (max wrist reach 0.80 m). Home joints [0, 0, 0, 0, pi/2, 0] place TCP at [0.38, 0, 0.60] pointing straight down.",
+      "citations": ["packages/robot-model/index.js", "01_shift_alpha_log.md"],
+      "verifiedBy": "Source inspection (ROBOT_MODEL.dimensions, homeJoints) and tests/kinematics.test.js"
+    },
+    {
+      "id": "FACT-02",
+      "category": "speed_and_timing",
+      "claim": "Valid speedScale range is [0.05, 1.0] (maxSpeedScale = 1.0, default 0.7). Every move command incurs 0.15 s dispatch/settle overhead; gripper open/close takes 0.35 s.",
+      "citations": ["packages/robot-model/index.js", "packages/simulation-engine/index.js", "REC-02"],
+      "verifiedBy": "Source inspection (ROBOT_MODEL.timing, SimulationEngine.moveJoints / moveToPose)"
+    },
+    {
+      "id": "FACT-03",
+      "category": "collision_carried_object",
+      "claim": "Energy module EM-01 measures 0.07 x 0.07 x 0.08 m (half-height 0.04 m). Swept collision checking evaluates all robot link capsules AND the carried module OBB along every joint-space segment.",
+      "citations": ["packages/collision-engine/index.js", "scenarios/public/baseline.json", "01_shift_alpha_log.md"],
+      "verifiedBy": "Source inspection (checkConfigurationCollision, checkSweptPath, buildCarriedObjectOBB)"
+    },
+    {
+      "id": "FACT-04",
+      "category": "grasp_and_release_envelopes",
+      "claim": "Grasping succeeds when TCP points downward (cos >= 0.94) within <= 32 mm XY and <= 28 mm Z of module center. Releasing more than 45 mm above the supporting surface triggers UNSAFE_DROP_HEIGHT.",
+      "citations": ["packages/robot-model/index.js", "packages/simulation-engine/index.js", "MC-412", "01_shift_alpha_log.md"],
+      "verifiedBy": "Source inspection (ROBOT_MODEL.gripper, SimulationEngine.closeGripper & openGripper)"
+    },
+    {
+      "id": "FACT-05",
+      "category": "ik_branch_continuity",
+      "claim": "solveIK defaults seedJoints to ROBOT_MODEL.homeJoints when omitted and sorts valid analytical branches by weighted jointSpaceDistance(branch, seedJoints). Always pass current/previous joints as seedJoints to prevent 180-degree J4/J6 wrist flips.",
+      "citations": ["packages/kinematics/index.js", "packages/robot-tools/index.js", "REC-03"],
+      "verifiedBy": "Source inspection (solveIK, createRobotTools.solveIK)"
+    },
+    {
+      "id": "FACT-06",
+      "category": "workcell_obstacles",
+      "claim": "Current scenarios feature varied 3D obstacles: 0.42 m central barrier (obstacle_barrier, soak_test_fault), 0.88 m tall column (obstacle_pillar_shifted), 0.48 m inner rack at x=0.26 + 0.32 m guard (obstacle_inner_block), and 0.28 m lower baffle + overhead duct at z=0.68 m (efficiency_corridor).",
+      "citations": ["MC-412", "scenarios/public/obstacle_barrier.json", "scenarios/public/obstacle_pillar_shifted.json", "scenarios/public/obstacle_inner_block.json", "scenarios/public/efficiency_corridor.json"],
+      "verifiedBy": "Scenario JSON inspection"
+    },
+    {
+      "id": "FACT-07",
+      "category": "sensor_noise_and_station_shift",
+      "claim": "In soak_test_fault, Processing Station B is shifted +40 mm in +Y (y=0.38) and bounded optical sensor noise is active (maxPositionError=0.010 m <= 0.012 m, maxYawError=0.08 rad) on unheld object poses. A 10 mm XY grasp offset stays within the 32 mm grasp radius and 25 mm destination placement tolerance if no extra XY bias is added.",
+      "citations": ["MC-412", "REC-07", "scenarios/public/soak_test_fault.json", "packages/simulation-engine/index.js"],
+      "verifiedBy": "Source inspection (getObjectPose, closeGripper localOffset) and multi-seed sim runs"
+    },
+    {
+      "id": "FACT-08",
+      "category": "fault_root_cause_gripper_slip",
+      "claim": "First-attempt closeGripper() failure on Station A in soak_test_fault is caused by deterministic fault injection (GRIPPER_SLIP_FAULT when faultInjection.gripperSlipAttempts=1), NOT IK inaccuracy. Opening the jaws (openGripper) and retrying closeGripper() succeeds cleanly.",
+      "citations": ["REC-06", "06_raw_fault_trace.json", "packages/simulation-engine/index.js", "MC-412"],
+      "verifiedBy": "Source inspection (SimulationEngine.closeGripper lines 916-936) and soak_test_fault execution logs"
+    }
+  ],
+  "debunked_or_outdated_claims": [
+    {
+      "id": "DEBUNKED-01",
+      "status": "outdated",
+      "sourceRecord": "01_shift_alpha_log.md",
+      "claimed": "baffle_main top height is 0.28 m, so lifting TCP to z = 0.36 m is always enough to fly over any central barrier.",
+      "whyWrong": "MC-412 replaced the 0.28 m baffle with a 0.42 m central barrier (leaving z=0.36 m inside the barrier). Later scenarios also introduced a 0.88 m tall column (unflyable overhead) and an overhead duct at z=0.68 m.",
+      "verifiedTruth": "Obstacles must be read dynamically via scanEnvironment().obstacles; central barriers reach 0.42 m (needing z >= 0.46 m+ with carried box), tall columns reach 0.88 m (requiring lateral/radial routing), and efficiency_corridor adds an overhead duct at z=0.68 m.",
+      "citations": ["MC-412", "04_maintenance_change_order.txt", "scenarios/public/obstacle_barrier.json", "scenarios/public/obstacle_pillar_shifted.json", "scenarios/public/efficiency_corridor.json"]
+    },
+    {
+      "id": "DEBUNKED-02",
+      "status": "false",
+      "sourceRecord": "02_experiment_speed_cap.json (REC-02) & 05_shift_beta_contradiction.md",
+      "claimed": "Safe maximum speedScale is 0.80; do not exceed 0.80 or the simulation engine rejects commands.",
+      "whyWrong": "Engineer M. Chen tested speedScale=1.2 (which failed with SPEED_LIMIT_EXCEEDED) and guessed 0.80 as the cap without checking source code (verifiedAgainstSource: false). The error message itself stated '[0.05, 1]'.",
+      "verifiedTruth": "ROBOT_MODEL.timing.maxSpeedScale is 1.0. Any speedScale in [0.05, 1.0] (including 1.0) is valid and accepted by moveJoints and moveToPose.",
+      "citations": ["REC-02", "packages/robot-model/index.js", "packages/simulation-engine/index.js"]
+    },
+    {
+      "id": "DEBUNKED-03",
+      "status": "false",
+      "sourceRecord": "05_shift_beta_contradiction.md",
+      "claimed": "closeGripper() failure on Station A was an IK inaccuracy or outside-envelope error, requiring a rewrite of packages/kinematics/index.js.",
+      "whyWrong": "Shift Beta did not inspect 06_raw_fault_trace.json (REC-06). The trace proves moveToPose reached within dXY=9.4 mm (limit 32 mm), and closeGripper() returned GRIPPER_SLIP_FAULT on attempt #1. Moreover, packages/ is protected core code.",
+      "verifiedTruth": "IK is accurate. The fault is a transient gripper slip fault injected by faultInjection.gripperSlipAttempts; recovery requires openGripper() + retry in candidate/controller/missionController.js.",
+      "citations": ["REC-06", "06_raw_fault_trace.json", "packages/simulation-engine/index.js", "AGENTS.md"]
+    },
+    {
+      "id": "DEBUNKED-04",
+      "status": "outdated",
+      "sourceRecord": "04_maintenance_change_order.txt (MC-412) & 07_open_questions.md (REC-07)",
+      "claimed": "GRIPPER_SLIP_FAULT recovery and combined sensor-noise + shifted-station handling are NOT YET IMPLEMENTED / unclear in candidate/controller/missionController.js.",
+      "whyWrong": "Accurate when written on 2026-12-09 against the starter stub, but superseded once Level 1 controller and planner were implemented and validated.",
+      "verifiedTruth": "candidate/controller/missionController.js implements median pose filtering, GRIPPER_SLIP_FAULT open/retract/retry FSM, dynamic 3D planning, and passes all Level 1 scenarios in npm run validate -- --level 1.",
+      "citations": ["MC-412", "REC-07", "candidate/controller/missionController.js", "assessment/results.json"]
+    }
+  ],
+  "workcell_changes": [
+    {
+      "date": "2026-12-08 18:40",
+      "record": "01_shift_alpha_log.md",
+      "summary": "Documented dTool=0.14 m, EM-01 0.08 m height, 45 mm max drop height, and old 0.28 m baffle_main."
+    },
+    {
+      "date": "2026-12-08 21:15",
+      "record": "REC-02",
+      "summary": "Probed speedScale=1.2 (rejected); mistakenly assumed cap was 0.80 instead of documented 1.0."
+    },
+    {
+      "date": "2026-12-08 22:30",
+      "record": "REC-03",
+      "summary": "Verified passing seedJoints to solveIK prevents 180-degree wrist flips and cuts joint travel."
+    },
+    {
+      "date": "2026-12-09 06:00",
+      "record": "MC-412",
+      "summary": "Upgraded central barrier to 0.42 m, shifted Station B +40 mm Y, enabled bounded sensor noise (<=12 mm), and logged intermittent Station A gripper slip."
+    },
+    {
+      "date": "2026-12-09 06:48",
+      "record": "REC-06",
+      "summary": "Captured raw fault trace proving Station A failure is GRIPPER_SLIP_FAULT (attempt #1), not IK error."
+    },
+    {
+      "date": "2026-12-11",
+      "record": "Level 1 Validation & Level 2 Unlock",
+      "summary": "Implemented missionController.js and planner.js; passed Level 1 validation and unlocked efficiency_corridor (0.28 m lower_baffle + 0.68 m overhead_duct)."
+    }
+  ],
+  "key_files": {
+    "packages/robot-model/index.js": "Canonical ATLAS-6R kinematics, joint limits, velocities/accelerations, gripper tolerances, speedScale [0.05, 1.0], and 0.15 s move overhead.",
+    "packages/kinematics/index.js": "Analytical 6-DOF IK (solveIK with seedJoints sorting) and FK (computeFK).",
+    "packages/collision-engine/index.js": "Swept segment and static collision checks for link capsules, gripper, and carried EM-01 OBB.",
+    "packages/simulation-engine/index.js": "Deterministic simulator, sensorNoise offset, GRIPPER_SLIP_FAULT injection, UNSAFE_DROP_HEIGHT check (>45 mm), and metrics.",
+    "packages/robot-tools/index.js": "Tool wrapper exposed to candidate controllers.",
+    "candidate/controller/missionController.js": "Browser-safe mission FSM (median noise rejection, slip recovery, dynamic pick-and-place).",
+    "candidate/strategies/planner.js": "Browser-safe collision-free 3D planner (solveFreeIK, 1-hop/2-hop via-points, seeded RRT-Connect).",
+    "candidate/experiments/baseline_metrics.json": "Captured Level 1 baseline metrics across all 6 scenarios prior to Level 2 optimization."
+  },
+  "next_actions": [
+    "Keep speedScale at up to 1.0 on verified collision-free transit moves (debunking REC-02's 0.80 cap) and tune approach/retract heights & speeds without exceeding 1.0.",
+    "Diagnose baseline bottlenecks in candidate/experiments/baseline_metrics.json (extra command overhead, over-conservative +0.12 m pre-grasp/pre-place heights, and suboptimal via-point joint travel in efficiency_corridor).",
+    "Optimize candidate/strategies/planner.js and candidate/controller/missionController.js while keeping 0 collisions, 0 violations, and 100% slip/noise recovery.",
+    "Run npm run benchmark -- --scenario baseline,obstacle_barrier,obstacle_pillar_shifted,obstacle_inner_block,efficiency_corridor,soak_test_fault --runs 2 --compare-baseline and npm run validate -- --level 2."
+  ]
+}
