@@ -81,6 +81,7 @@ class GroundingResult:
     latency_ms: float = 0.0
     error: Optional[str] = None
     frame_bgr: Optional[np.ndarray] = None
+    prompt: str = ""
 
 
 def _is_placeholder_key(key: str) -> bool:
@@ -246,6 +247,7 @@ def _offline_prompt_ground(
             source="offline-mock",
             latency_ms=elapsed_ms,
             frame_bgr=frame_bgr,
+            prompt=prompt,
         )
 
     return GroundingResult(
@@ -259,6 +261,7 @@ def _offline_prompt_ground(
         source="offline-mock",
         latency_ms=elapsed_ms,
         frame_bgr=frame_bgr,
+        prompt=prompt,
     )
 
 
@@ -298,14 +301,26 @@ class VisionGrounder:
         self.mock_fn = mock_fn
 
         requested = (mode or "auto").strip().lower()
+        env_default = (os.getenv("VISION_GROUNDER_MODE") or "").strip().lower()
         if requested == "live":
             if _is_placeholder_key(self.api_key):
                 raise ValueError("VISION_API_KEY must be set in environment or .env when mode='live'.")
             self.mode = "live"
-        elif requested == "mock":
-            self.mode = "mock"
+        elif requested in {"mock", "local"}:
+            self.mode = requested
         else:
-            self.mode = "mock" if _is_placeholder_key(self.api_key) else "live"
+            if not _is_placeholder_key(self.api_key):
+                self.mode = "live"
+            elif env_default in {"local", "mock"}:
+                self.mode = env_default
+            else:
+                self.mode = "mock"
+
+        self.local_model_id = (os.getenv("VISION_LOCAL_MODEL") or "google/owlvit-base-patch32").strip()
+        self._local_lock = threading.Lock()
+        self._local_processor: Any = None
+        self._local_model: Any = None
+        self._local_device: str = "cpu"
 
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="atlas-vlm")
         self._lock = threading.Lock()
@@ -411,6 +426,7 @@ class VisionGrounder:
                 source=f"live:{fmt}:{self.model}",
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
                 frame_bgr=frame_bgr,
+                prompt=prompt,
             )
         except Exception as exc:
             return GroundingResult(
@@ -425,6 +441,124 @@ class VisionGrounder:
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
                 error=str(exc),
                 frame_bgr=frame_bgr,
+                prompt=prompt,
+            )
+
+    def _ensure_local_model(self) -> None:
+        with self._local_lock:
+            if self._local_model is not None:
+                return
+            import torch
+            from transformers import OwlViTForObjectDetection, OwlViTProcessor
+
+            self._local_device = "cuda" if torch.cuda.is_available() else "cpu"
+            self._local_processor = OwlViTProcessor.from_pretrained(self.local_model_id)
+            self._local_model = OwlViTForObjectDetection.from_pretrained(self.local_model_id).to(self._local_device)
+            self._local_model.eval()
+
+    @staticmethod
+    def _clean_query_phrase(prompt: str) -> str:
+        cleaned = re.sub(
+            r"^\s*(?:please\s+)?(?:detect|find|locate|segment|track|identify|show)\s+",
+            "",
+            (prompt or "").strip(),
+            flags=re.IGNORECASE,
+        )
+        return cleaned.strip() or (prompt or "").strip()
+
+    def _call_local_owlvit(
+        self,
+        frame_bgr: np.ndarray,
+        prompt: str,
+        frame_idx: int,
+        timestamp_ms: float,
+    ) -> GroundingResult:
+        t0 = time.perf_counter()
+        try:
+            import torch
+            from PIL import Image
+
+            self._ensure_local_model()
+            h, w = frame_bgr.shape[:2]
+            rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+            pil_img = Image.fromarray(rgb)
+            query = self._clean_query_phrase(prompt)
+
+            inputs = self._local_processor(text=[[query]], images=pil_img, return_tensors="pt")
+            inputs = {k: v.to(self._local_device) for k, v in inputs.items()}
+            with torch.no_grad():
+                outputs = self._local_model(**inputs)
+
+            target_sizes = torch.tensor([[h, w]], device=self._local_device)
+            results = self._local_processor.post_process_object_detection(
+                outputs=outputs,
+                target_sizes=target_sizes,
+                threshold=0.07,
+            )[0]
+
+            scores = results["scores"]
+            boxes = results["boxes"]
+            if len(scores) == 0:
+                return GroundingResult(
+                    found=False,
+                    bbox_norm=None,
+                    confidence=0.0,
+                    label="",
+                    color_hint="",
+                    frame_idx=frame_idx,
+                    timestamp_ms=timestamp_ms,
+                    source=f"local:{self.local_model_id}",
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    frame_bgr=frame_bgr,
+                    prompt=prompt,
+                )
+
+            best_idx = int(torch.argmax(scores).item())
+            best_score = float(scores[best_idx].item())
+            x1, y1, x2, y2 = [float(v) for v in boxes[best_idx].tolist()]
+            bbox_norm = _normalize_bbox([x1 / float(w), y1 / float(h), x2 / float(w), y2 / float(h)])
+            if bbox_norm is None:
+                return GroundingResult(
+                    found=False,
+                    bbox_norm=None,
+                    confidence=0.0,
+                    label="",
+                    color_hint="",
+                    frame_idx=frame_idx,
+                    timestamp_ms=timestamp_ms,
+                    source=f"local:{self.local_model_id}",
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    frame_bgr=frame_bgr,
+                    prompt=prompt,
+                )
+
+            return GroundingResult(
+                found=True,
+                bbox_norm=bbox_norm,
+                confidence=min(1.0, best_score),
+                label=query[:48],
+                color_hint="",
+                frame_idx=frame_idx,
+                timestamp_ms=timestamp_ms,
+                source=f"local:{self.local_model_id}",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                frame_bgr=frame_bgr,
+                prompt=prompt,
+            )
+        except Exception as exc:
+            return GroundingResult(
+                found=False,
+                bbox_norm=None,
+                confidence=0.0,
+                label="",
+                color_hint="",
+                frame_idx=frame_idx,
+                timestamp_ms=timestamp_ms,
+                source=f"local:{self.local_model_id}",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                error=str(exc),
+                frame_bgr=frame_bgr,
+                prompt=prompt,
             )
 
     def ground_sync(
@@ -437,6 +571,8 @@ class VisionGrounder:
         """Run grounding synchronously (executed inside worker thread or tests)."""
         if self.mode == "live":
             return self._call_live_api(frame_bgr, prompt, frame_idx, timestamp_ms)
+        if self.mode == "local":
+            return self._call_local_owlvit(frame_bgr, prompt, frame_idx, timestamp_ms)
         if self.mock_fn is not None:
             return self.mock_fn(frame_bgr, prompt, frame_idx, timestamp_ms)
         return _offline_prompt_ground(frame_bgr, prompt, frame_idx, timestamp_ms, delay_ms=self.mock_delay_ms)
@@ -489,6 +625,12 @@ class VisionGrounder:
         else:
             self.last_sync_timestamp_ms = res.timestamp_ms
         return res
+
+    def invalidate_inflight(self) -> None:
+        """Discard any in-flight grounding future and reset sync age on prompt change."""
+        with self._lock:
+            self._inflight = None
+            self.last_sync_timestamp_ms = None
 
     def shutdown(self, wait: bool = True) -> None:
         self._executor.shutdown(wait=wait)

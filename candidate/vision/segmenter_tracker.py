@@ -263,6 +263,27 @@ class PromptSegmenterTracker:
         self.missed_frames: int = 0
         self.reacquire_hits: int = 0
         self.last_confidence: float = 0.0
+        self.active_prompt: Optional[str] = None
+        self._consecutive_not_found: int = 0
+
+    def update_prompt(self, new_prompt: str) -> None:
+        """Reset appearance model and discard stale VLM results when the target prompt changes."""
+        cleaned = (new_prompt or "").strip()
+        if cleaned == self.active_prompt:
+            return
+        self.active_prompt = cleaned
+        self.status = "REACQUIRING"
+        self.model = None
+        self.prev_centroid = None
+        self.prev_bbox = None
+        self.ema_velocity = (0.0, 0.0)
+        self.ema_area = 0.0
+        self.missed_frames = 0
+        self.reacquire_hits = 0
+        self.last_confidence = 0.0
+        self._consecutive_not_found = 0
+        self.last_ground_submit_ms = -1e9
+        self.grounder.invalidate_inflight()
 
     def _maybe_schedule_grounding(
         self,
@@ -290,12 +311,18 @@ class PromptSegmenterTracker:
             return
 
         if not res.found or res.bbox_norm is None:
-            # Grounder explicitly confirms target absent
-            if self.status != "TRACKING" or self.missed_frames > 0:
+            self._consecutive_not_found += 1
+            # Grounder confirms target absent (immediate if local track missed, or after 2 consecutive VLM misses)
+            if self.status != "TRACKING" or self.missed_frames > 0 or self._consecutive_not_found >= 2:
                 self.status = "LOST"
+                self.model = None
+                self.prev_centroid = None
+                self.prev_bbox = None
                 self.reacquire_hits = 0
                 self.ema_velocity = (0.0, 0.0)
             return
+
+        self._consecutive_not_found = 0
 
         ref_frame = res.frame_bgr
         if ref_frame is None:
@@ -472,13 +499,20 @@ class PromptSegmenterTracker:
             else (1.0 / 30.0)
         )
 
+        # Detect live prompt change and reset tracker state cleanly
+        if self.active_prompt is None:
+            self.active_prompt = (description or "").strip()
+        elif (description or "").strip() != self.active_prompt:
+            self.update_prompt(description)
+
         # 1. Poll any completed async grounding result (strictly non-blocking)
         completed = self.grounder.poll_result()
         if completed is not None:
-            self._apply_grounding_result(completed, (orig_h, orig_w))
+            if not completed.prompt or completed.prompt.strip() == self.active_prompt:
+                self._apply_grounding_result(completed, (orig_h, orig_w))
 
         # 2. Schedule new async grounding on startup, periodic keyframes, or lost/reacquiring
-        self._maybe_schedule_grounding(work_bgr, description, float(timestamp_ms))
+        self._maybe_schedule_grounding(work_bgr, self.active_prompt or description, float(timestamp_ms))
 
         # 3. Fast local segmentation on working resolution
         # Temporarily map prev_centroid/prev_bbox to work resolution if scaled

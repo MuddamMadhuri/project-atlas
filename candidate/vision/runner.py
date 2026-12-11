@@ -309,9 +309,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     src_group.add_argument("--live", help="Live camera index (0), frame directory, or stream URL")
     parser.add_argument(
         "--grounder",
-        choices=["auto", "live", "mock"],
+        choices=["auto", "live", "local", "mock"],
         default="auto",
-        help="Grounding mode (auto uses live API if VISION_API_KEY is set, else offline mock)",
+        help="Grounding mode (auto uses live API if VISION_API_KEY is set, else local/mock)",
     )
     parser.add_argument(
         "--out-dir",
