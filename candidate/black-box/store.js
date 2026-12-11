@@ -160,56 +160,58 @@ export async function exportHandover() {
 
 // CLI execution when invoked directly via `node candidate/black-box/store.js ...`
 if (isNodeRuntime) {
-  const urlMod = await import('node:url');
-  const pathMod = await import('node:path');
-  const argv1 = process.argv[1] ? pathMod.resolve(process.argv[1]) : '';
-  const selfPath = pathMod.resolve(urlMod.fileURLToPath(import.meta.url));
+  (async () => {
+    const urlMod = await import('node:url');
+    const pathMod = await import('node:path');
+    const argv1 = process.argv[1] ? pathMod.resolve(process.argv[1]) : '';
+    const selfPath = pathMod.resolve(urlMod.fileURLToPath(import.meta.url));
 
-  if (argv1 === selfPath) {
-    const args = process.argv.slice(2);
-    const asJson = args.includes('--json');
+    if (argv1 === selfPath) {
+      const args = process.argv.slice(2);
+      const asJson = args.includes('--json');
 
-    if (args.includes('--verified')) {
-      const res = await queryEntries({ kind: 'verified_fact' });
-      if (asJson) console.log(JSON.stringify(res, null, 2));
-      else {
-        console.log(`\n=== Verified Facts (${res.count}) ===`);
-        for (const f of res.entries) {
-          console.log(`- [${f.id}] (${f.category}) ${f.claim} [Citations: ${(f.citations || []).join(', ')}]`);
+      if (args.includes('--verified')) {
+        const res = await queryEntries({ kind: 'verified_fact' });
+        if (asJson) console.log(JSON.stringify(res, null, 2));
+        else {
+          console.log(`\n=== Verified Facts (${res.count}) ===`);
+          for (const f of res.entries) {
+            console.log(`- [${f.id}] (${f.category}) ${f.claim} [Citations: ${(f.citations || []).join(', ')}]`);
+          }
         }
-      }
-    } else if (args.includes('--debunked')) {
-      const res = await queryEntries({ kind: 'debunked_or_outdated_claim' });
-      if (asJson) console.log(JSON.stringify(res, null, 2));
-      else {
-        console.log(`\n=== Debunked / Outdated Claims (${res.count}) ===`);
-        for (const d of res.entries) {
-          console.log(`- [${d.id}] (${d.status.toUpperCase()} · ${d.sourceRecord}) Claimed: "${d.claimed}" -> Truth: ${d.verifiedTruth} [Citations: ${(d.citations || []).join(', ')}]`);
+      } else if (args.includes('--debunked')) {
+        const res = await queryEntries({ kind: 'debunked_or_outdated_claim' });
+        if (asJson) console.log(JSON.stringify(res, null, 2));
+        else {
+          console.log(`\n=== Debunked / Outdated Claims (${res.count}) ===`);
+          for (const d of res.entries) {
+            console.log(`- [${d.id}] (${d.status.toUpperCase()} · ${d.sourceRecord}) Claimed: "${d.claimed}" -> Truth: ${d.verifiedTruth} [Citations: ${(d.citations || []).join(', ')}]`);
+          }
         }
-      }
-    } else if (args.includes('--search')) {
-      const idx = args.indexOf('--search');
-      const term = args[idx + 1] || '';
-      const res = await queryEntries({ term });
-      if (asJson) console.log(JSON.stringify(res, null, 2));
-      else {
-        console.log(`\n=== Search "${term}" (${res.count} matches) ===`);
-        for (const e of res.entries) {
-          console.log(`- [${e.id}] (${e.kind}) ${e.claim || e.claimed}`);
+      } else if (args.includes('--search')) {
+        const idx = args.indexOf('--search');
+        const term = args[idx + 1] || '';
+        const res = await queryEntries({ term });
+        if (asJson) console.log(JSON.stringify(res, null, 2));
+        else {
+          console.log(`\n=== Search "${term}" (${res.count} matches) ===`);
+          for (const e of res.entries) {
+            console.log(`- [${e.id}] (${e.kind}) ${e.claim || e.claimed}`);
+          }
         }
-      }
-    } else {
-      const res = await exportHandover();
-      if (asJson) console.log(JSON.stringify(res, null, 2));
-      else {
-        const s = res.summary;
-        console.log(`\n=== ATLAS Black Box Handover (${s.robot}) ===`);
-        console.log(s.overview);
-        console.log(`Verified Facts: ${s.verifiedFactsCount} | Debunked/Outdated Claims: ${s.debunkedClaimsCount}`);
-        console.log('\nNext Actions:');
-        s.next_actions.forEach((a, i) => console.log(`  ${i + 1}. ${a}`));
-        console.log('');
+      } else {
+        const res = await exportHandover();
+        if (asJson) console.log(JSON.stringify(res, null, 2));
+        else {
+          const s = res.summary;
+          console.log(`\n=== ATLAS Black Box Handover (${s.robot}) ===`);
+          console.log(s.overview);
+          console.log(`Verified Facts: ${s.verifiedFactsCount} | Debunked/Outdated Claims: ${s.debunkedClaimsCount}`);
+          console.log('\nNext Actions:');
+          s.next_actions.forEach((a, i) => console.log(`  ${i + 1}. ${a}`));
+          console.log('');
+        }
       }
     }
-  }
+  })();
 }
